@@ -1,0 +1,235 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "contactEmail": {
+      "type": "string",
+      "metadata": {
+        "description": "Administrator email for API Management service notices."
+      }
+    }
+  },
+  "variables": {
+    "store": "[concat('tfdata', uniqueString(resourceGroup().id))]",
+    "plan": "[concat('tf-plan-', uniqueString(resourceGroup().id))]",
+    "lookup": "[concat('tf-lookup-', uniqueString(resourceGroup().id))]",
+    "log": "[concat('tf-log-', uniqueString(resourceGroup().id))]",
+    "gateway": "[concat('tf-gw-', uniqueString(resourceGroup().id))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Storage/storageAccounts",
+      "apiVersion": "2023-05-01",
+      "name": "[variables('store')]",
+      "location": "[resourceGroup().location]",
+      "kind": "StorageV2",
+      "sku": {
+        "name": "Standard_LRS"
+      },
+      "properties": {
+        "allowBlobPublicAccess": false,
+        "allowSharedKeyAccess": true,
+        "minimumTlsVersion": "TLS1_2",
+        "supportsHttpsTrafficOnly": true
+      }
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts/tableServices/tables",
+      "apiVersion": "2023-05-01",
+      "name": "[concat(variables('store'), '/default/CaseEvents')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('store'))]"
+      ],
+      "properties": {}
+    },
+    {
+      "type": "Microsoft.Web/serverfarms",
+      "apiVersion": "2023-12-01",
+      "name": "[variables('plan')]",
+      "location": "[resourceGroup().location]",
+      "sku": {
+        "name": "Y1",
+        "tier": "Dynamic"
+      },
+      "properties": {}
+    },
+    {
+      "type": "Microsoft.ApiManagement/service",
+      "apiVersion": "2022-08-01",
+      "name": "[variables('gateway')]",
+      "location": "[resourceGroup().location]",
+      "sku": {
+        "name": "Consumption",
+        "capacity": 0
+      },
+      "properties": {
+        "publisherEmail": "[parameters('contactEmail')]",
+        "publisherName": "Traffic Fines Lab"
+      }
+    },
+    {
+      "type": "Microsoft.Web/sites",
+      "apiVersion": "2023-12-01",
+      "name": "[variables('lookup')]",
+      "location": "[resourceGroup().location]",
+      "kind": "functionapp",
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/serverfarms', variables('plan'))]",
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('store'))]"
+      ],
+      "properties": {
+        "serverFarmId": "[resourceId('Microsoft.Web/serverfarms', variables('plan'))]",
+        "httpsOnly": true,
+        "siteConfig": {
+          "minTlsVersion": "1.2",
+          "ftpsState": "Disabled",
+          "appSettings": [
+            {
+              "name": "AzureWebJobsStorage",
+              "value": "[concat('DefaultEndpointsProtocol=https;AccountName=',variables('store'),';AccountKey=',listKeys(resourceId('Microsoft.Storage/storageAccounts', variables('store')), '2023-05-01').keys[0].value,';EndpointSuffix=',environment().suffixes.storage)]"
+            },
+            {
+              "name": "WEBSITE_CONTENTAZUREFILECONNECTIONSTRING",
+              "value": "[concat('DefaultEndpointsProtocol=https;AccountName=',variables('store'),';AccountKey=',listKeys(resourceId('Microsoft.Storage/storageAccounts', variables('store')), '2023-05-01').keys[0].value,';EndpointSuffix=',environment().suffixes.storage)]"
+            },
+            {
+              "name": "WEBSITE_CONTENTSHARE",
+              "value": "[variables('lookup')]"
+            },
+            {
+              "name": "FUNCTIONS_WORKER_RUNTIME",
+              "value": "node"
+            },
+            {
+              "name": "FUNCTIONS_EXTENSION_VERSION",
+              "value": "~4"
+            },
+            {
+              "name": "WEBSITE_NODE_DEFAULT_VERSION",
+              "value": "~22"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Web/sites/functions",
+      "apiVersion": "2023-12-01",
+      "name": "[concat(variables('lookup'), '/lookup')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/sites', variables('lookup'))]"
+      ],
+      "properties": {
+        "config": {
+          "bindings": [
+            {
+              "name": "req",
+              "type": "httpTrigger",
+              "direction": "in",
+              "authLevel": "function",
+              "methods": [
+                "get"
+              ]
+            },
+            {
+              "name": "res",
+              "type": "http",
+              "direction": "out"
+            }
+          ]
+        },
+        "files": {
+          "index.js": "// Fictional amounts for the classroom demonstration.\nconst rates = new Map([[\"PARKING\", 200], [\"SIGNAL\", 500]]);\n\nmodule.exports = async function (context, req) {\n  const code = String(req.query?.violation || \"\").trim().toUpperCase();\n  if (!rates.has(code)) {\n    context.res = { status: 400, body: { error: \"Choose PARKING or SIGNAL.\" } };\n    return;\n  }\n  context.res = { status: 200, body: { code, amount: rates.get(code), currency: \"INR\" } };\n};\n"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Web/sites",
+      "apiVersion": "2023-12-01",
+      "name": "[variables('log')]",
+      "location": "[resourceGroup().location]",
+      "kind": "functionapp",
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/serverfarms', variables('plan'))]",
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('store'))]"
+      ],
+      "properties": {
+        "serverFarmId": "[resourceId('Microsoft.Web/serverfarms', variables('plan'))]",
+        "httpsOnly": true,
+        "siteConfig": {
+          "minTlsVersion": "1.2",
+          "ftpsState": "Disabled",
+          "appSettings": [
+            {
+              "name": "AzureWebJobsStorage",
+              "value": "[concat('DefaultEndpointsProtocol=https;AccountName=',variables('store'),';AccountKey=',listKeys(resourceId('Microsoft.Storage/storageAccounts', variables('store')), '2023-05-01').keys[0].value,';EndpointSuffix=',environment().suffixes.storage)]"
+            },
+            {
+              "name": "WEBSITE_CONTENTAZUREFILECONNECTIONSTRING",
+              "value": "[concat('DefaultEndpointsProtocol=https;AccountName=',variables('store'),';AccountKey=',listKeys(resourceId('Microsoft.Storage/storageAccounts', variables('store')), '2023-05-01').keys[0].value,';EndpointSuffix=',environment().suffixes.storage)]"
+            },
+            {
+              "name": "WEBSITE_CONTENTSHARE",
+              "value": "[variables('log')]"
+            },
+            {
+              "name": "FUNCTIONS_WORKER_RUNTIME",
+              "value": "node"
+            },
+            {
+              "name": "FUNCTIONS_EXTENSION_VERSION",
+              "value": "~4"
+            },
+            {
+              "name": "WEBSITE_NODE_DEFAULT_VERSION",
+              "value": "~22"
+            },
+            {
+              "name": "TABLE_ACCOUNT",
+              "value": "[variables('store')]"
+            },
+            {
+              "name": "TABLE_KEY",
+              "value": "[listKeys(resourceId('Microsoft.Storage/storageAccounts', variables('store')), '2023-05-01').keys[0].value]"
+            },
+            {
+              "name": "TABLE_ENDPOINT",
+              "value": "[reference(resourceId('Microsoft.Storage/storageAccounts', variables('store')), '2023-05-01').primaryEndpoints.table]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Web/sites/functions",
+      "apiVersion": "2023-12-01",
+      "name": "[concat(variables('log'), '/events')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/sites', variables('log'))]"
+      ],
+      "properties": {
+        "config": {
+          "bindings": [
+            {
+              "name": "req",
+              "type": "httpTrigger",
+              "direction": "in",
+              "authLevel": "function",
+              "methods": [
+                "post"
+              ]
+            },
+            {
+              "name": "res",
+              "type": "http",
+              "direction": "out"
+            }
+          ]
+        },
+        "files": {
+          "index.js": "const { createHmac } = require(\"node:crypto\");\n\n// One event per case and reference. Replaying an event cannot create an extra row.\nmodule.exports = async function (context, req) {\n  const { caseId, eventId } = req.body || {};\n  const validId = value => typeof value === \"string\" && /^[A-Z0-9-]{1,32}$/.test(value);\n  if (!validId(caseId) || !validId(eventId)) {\n    context.res = { status: 400, body: { error: \"Use 1\u201332 uppercase letters, digits or hyphens for caseId and eventId.\" } };\n    return;\n  }\n\n  const account = process.env.TABLE_ACCOUNT;\n  const table = \"CaseEvents\";\n  const date = new Date().toUTCString();\n  try {\n    // Azure Table Shared Key Lite signs the date and the canonical resource.\n    const signature = createHmac(\"sha256\", Buffer.from(process.env.TABLE_KEY, \"base64\"))\n      .update(date + \"\\n/\" + account + \"/\" + table).digest(\"base64\");\n    const response = await fetch(process.env.TABLE_ENDPOINT + table, {\n      method: \"POST\",\n      headers: {\n        Authorization: \"SharedKeyLite \" + account + \":\" + signature,\n        \"x-ms-date\": date,\n        \"x-ms-version\": \"2019-02-02\",\n        DataServiceVersion: \"3.0\",\n        MaxDataServiceVersion: \"3.0\",\n        \"Content-Type\": \"application/json\",\n        Accept: \"application/json;odata=nometadata\",\n        Prefer: \"return-no-content\"\n      },\n      body: JSON.stringify({ PartitionKey: caseId, RowKey: eventId, EventType: \"FINE_VIEWED\" })\n    });\n    if (response.status === 409) {\n      const failure = await response.json();\n      if (failure[\"odata.error\"]?.code === \"EntityAlreadyExists\") {\n        context.res = { status: 200, body: { caseId, eventId, recorded: \"already exists\" } };\n        return;\n      }\n    }\n    if (!response.ok) throw new Error(\"Storage HTTP \" + response.status);\n    context.res = { status: 201, body: { caseId, eventId, recorded: \"created\" } };\n  } catch (error) {\n    context.log.error(\"Case event write failed\", error.message);\n    context.res = { status: 503, body: { error: \"Could not confirm the write. Retry with the same IDs.\" } };\n  }\n};\n"
+        }
+      }
+    }
+  ]
+}
